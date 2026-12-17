@@ -2418,4 +2418,344 @@ function floodOpen(){ // flood fill from the outer sea through deep cells only: 
  OPEN.fill(0);const st=[];for(let X=0;X<PM;X++)for(const Y of [0,PM-1]){const I=Y*PM+X;OPEN[I]=1;st.push(I)}
  for(let Y=0;Y<PM;Y++)for(const X of [0,PM-1]){const I=Y*PM+X;if(!OPEN[I]){OPEN[I]=1;st.push(I)}}
  while(st.length){const I=st.pop(),X=I%PM,Y=(I/PM)|0;for(const J of [X>0?I-1:-1,X<PM-1?I+1:-1,Y>0?I-PM:-1,Y<PM-1?I+PM:-1])if(J>=0&&!OPEN[J]&&pDEP[J]>=0.3){OPEN[J]=1;st.push(J)}}
- for(let y=0;y<N;y++)for(let
+ for(let y=0;y<N;y++)for(let x=0;x<N;x++)OPENM[y*N+x]=OPEN[(y+PADW)*PM+x+PADW]}
+function padDeep(){floodOpen();
+ const DSp=PF();for(let I=0;I<PMM;I++)DSp[I]=pDEP[I];pBlur(DSp,3);
+ for(let Y=1;Y<PM-1;Y++)for(let X=1;X<PM-1;X++){const I=Y*PM+X;if(pDEP[I]<0.3){pU0[I]=pV0[I]=0;continue}
+  const gx=(DSp[I+1]-DSp[I-1])/2,gy=(DSp[I+PM]-DSp[I-PM])/2;pU0[I]=-gy*1.6-0.012;pV0[I]=gx*1.6+0.05}
+ pDiv(pU0,pV0,pAXD,pAYD);pPD.fill(0);pSolve(pPD,pAXD,pAYD,700);pFix(pU0,pV0,pPD,pAXD,pAYD,pDU,pDV);
+ for(let I=0;I<PMM;I++)if(pDEP[I]<0.3||!OPEN[I])pDU[I]=pDV[I]=0;
+ // scale: the strongest 2% of deep flow in the map moves at 0.08 m/s, a typical deep boundary current speed
+ const sp=[];for(let y=0;y<N;y++)for(let x=0;x<N;x++){const i=y*N+x,I=(y+PADW)*PM+x+PADW;if(OCN[i]&&DEP[i]>=0.3&&OPENM[i])sp.push(Math.hypot(pDU[I],pDV[I]))}
+ sp.sort((a,b)=>a-b);const kD=sp.length?0.08/Math.max(1e-6,sp[Math.floor(sp.length*0.98)]):0;
+ for(let y=0;y<N;y++)for(let x=0;x<N;x++){const i=y*N+x,I=(y+PADW)*PM+x+PADW;
+  if(!OCN[i]||DEP[i]<0.3||!OPENM[i]){DU[i]=DV[i]=0;continue}
+  const s=Math.hypot(pDU[I],pDV[I])*kD,c=s>0.12?0.12/s:1;DU[i]=pDU[I]*kD*c;DV[i]=pDV[I]*kD*c}
+}
+function pSample(A,x,y){x=Math.max(0,Math.min(PM-1.001,x));y=Math.max(0,Math.min(PM-1.001,y));const x0=x|0,y0=y|0,fx=x-x0,fy=y-y0,i=y0*PM+x0;
+ return (A[i]*(1-fx)+A[i+1]*fx)*(1-fy)+(A[i+PM]*(1-fx)+A[i+PM+1]*fx)*fy}
+let padDone=false;
+function initCurrents(){if(padDone)return;padDone=true;initPad();padDeep();initSurge();initLakes();initCoast();startTide()}
+function start(){
+ initCurrents();
+ t=Math.round(285/365*SPY);cyc=[];lastS=-1;lastM=-1;curY=months();prevY=months();ACC.forEach(a=>a.fill(0));ACCDONE.fill(0);
+ PA.fill(0);PO.fill(0);pP.fill(0);oceanIt=0;UO.fill(0);VO.fill(0);equilibrate();
+ for(let k=0;k<160;k++)step();C0.set(c);P0.set(PR);computeStats();drawClim();ui();
+}
+lastF=performance.now();
+// frame pacing: at slow speeds the heavy parts of a model step (wind solve, ocean solve) run on their own frames,
+// so no single frame does more than one block of work and the map keeps 60 fps
+const JOBS=[];let DEFER=false,busy=false;
+function job(f){if(DEFER)JOBS.push(f);else f()}
+function advance(dts,budget){acc+=dts*spf*60;const t0=performance.now();DEFER=!!budget&&spf<=0.5&&!REC.offline;
+ if(!DEFER)while(JOBS.length)JOBS.shift()();
+ else if(JOBS.length){JOBS.shift()();busy=true;return}
+ for(;acc>=1&&(!budget||performance.now()-t0<budget)&&!(DEFER&&JOBS.length);acc--){busy=true;if(spf<1){C0.set(c);P0.set(PR)}step();
+  const s=lastS;if(t%60===0)drawSeasonMap(s);if(t%10===0)computeStats();if(t%120===0)drawClim()}}
+const DEFER_B=()=>spf<=0.5?12:22;
+function loop(){
+ if(REC.offline){lastF=performance.now();requestAnimationFrame(loop);return} // the GIF recorder drives the frames
+ const now=performance.now(),dts=Math.min(0.1,(now-lastF)/1000);lastF=now;fdt=Math.min(3,dts*60);
+ busy=false;if(ready&&running)advance(dts,DEFER_B());
+ if(acc>3)acc=3;render();if(ready&&frame%8===0)ui();frame++;requestAnimationFrame(loop);
+}
+
+let tlDrag=false;const hm=h=>{const mn=Math.round(h*60)%1440;return String(Math.floor(mn/60)).padStart(2,'0')+':'+String(mn%60).padStart(2,'0')};
+const tlTarget=()=>{const v=+$('#tlDay').value,d=(v+334)%365,h=+$('#tlHour').value/60;return [d,h]};
+function tlPreview(){const [d,h]=tlTarget(),[dd,m]=dateStr(d);$('#tlHourV').textContent=hm(h);const th=$('#tlHint');if(th)th.textContent=`Let go to jump to ${dd} ${MN[m]}, ${hm(h)}.`}
+function seekTo(d,h){if(!ready)return;try{stopTour()}catch(_){}let tt=Math.round(d/365*SPY);if(tt<48)tt+=SPY;hOff=((h-(tt*DT/3600)%24)%24+24)%24;
+ const [dd,m]=dateStr(d),T=$('#seekT');T.textContent=`Computing the weather for ${dd} ${MN[m]}, ${hm(h)}…`;T.hidden=false;
+ setTimeout(()=>{t=tt-48;equilibrate();lastS=-1;for(let k=0;k<48;k++)step();C0.set(c);P0.set(PR);computeStats();rKey='';TW.key='';TS.key='';strikes=[];
+  [0,1,2,3].forEach(drawSeasonMap);ui();T.hidden=true;{const th=$('#tlHint');if(th)th.textContent='Drag the timeline or the time of day, then let go to jump there.'}},40)}
+for(const id of ['#tlDay','#tlHour']){const el=$(id);el.addEventListener('pointerdown',()=>tlDrag=true);el.addEventListener('input',()=>{tlDrag=true;tlPreview()});
+ el.addEventListener('change',()=>{tlDrag=false;const [d,h]=tlTarget();if(!dayCycle&&id==='#tlHour'){dayCycle=true;$('#oDay').checked=true}seekTo(d,h)})}
+
+// world geometry: the image rectangle (in model cells), its east–west size in km and the latitude of its centre
+const GEO={widthKm:1560,lat:42,ext:null,stretch:1};
+function setGeometry(widthKm,lat,rect,ext){RECT=(rect||RECT).slice();const rw=RECT[2]-RECT[0],rh=RECT[3]-RECT[1];
+ GEO.widthKm=widthKm;CELL=widthKm*1000/rw;CELLKM2=(CELL/1000)**2;
+ INR.fill(0);INRN=0;for(let y=Math.max(0,Math.round(RECT[1]));y<Math.min(N,Math.round(RECT[3]));y++)for(let x=Math.max(0,Math.round(RECT[0]));x<Math.min(N,Math.round(RECT[2]));x++){INR[y*N+x]=1;INRN++}
+ let span=(N-1)*CELL/111320;const yc=(RECT[1]+RECT[3])/2/(N-1);let top=lat+span*yc;
+ if(ext){ // custom range: the north edge and the south edge of the image get the latitudes that the user gave; the size in km stays
+  span=(ext.n-ext.s)*(N-1)/rh;top=ext.n+span*RECT[1]/(N-1)}
+ else{ // keep the map off the poles
+  const imgTop=top-span*RECT[1]/(N-1),imgBot=top-span*RECT[3]/(N-1);if(imgTop>85)top-=imgTop-85;if(imgBot<-85)top+=-85-imgBot}
+ LATN=top;LATS=top-span;GEO.lat=top-span*yc;GEO.ext=ext?{n:ext.n,s:ext.s}:null;SOUTH=GEO.lat<0;seasonUI();
+ GEO.stretch=span*111320/((N-1)*CELL);FETCH=0.6*86400/111320*GEO.stretch; // degrees of latitude for each metre on this map
+ for(let y=0;y<N;y++){const la=latOf(y);FCOR[y]=2*OMEGA*Math.sin(la*RAD);UPK[y]=Math.min(1,Math.abs(la)/4);let m=0;for(const dd of CLIM.MID)m+=CLIM.at('Ts',la,dd);RTsA[y]=m/12}
+ // weather systems live in a box that is wider than the map, so they come in and go out smoothly; their number follows the area of the box
+ {const mg=2.4*1200000/CELL;SYN.box=[RECT[0]-mg,RECT[1]-mg,RECT[2]+mg,RECT[3]+mg];SYN.area=(rw+2*mg)*(rh+2*mg)*CELLKM2}
+ climDay=-999;
+ SLO=6;SHI=24;LEG.ocean[2]=String(SLO);LEG.ocean[3]=SHI+' °C';rKey='';sites=[];
+ for(let y=0;y<N;y++){const la=latOf(y),a=40*Math.max(-1,Math.min(1,la/12))*RAD;CAO[y]=Math.cos(a);SAO[y]=Math.sin(a)}
+ document.documentElement.style.setProperty('--ar',String(rw/rh));if(typeof view!=='undefined'&&view.setRect)view.setRect(RECT);geoText()}
+// a latitude range in words, nearest the equator first: 22–38° S, 35–49° N, 4° S to 6° N
+function latRange(lo,hi){const d=Math.abs(hi-lo)<6?1:0,f=v=>Math.abs(v).toFixed(d);if(lo<0&&hi>0)return `${f(lo)}° S to ${f(hi)}° N`;const p=Math.min(Math.abs(lo),Math.abs(hi)),q=Math.max(Math.abs(lo),Math.abs(hi));return `${p.toFixed(d)}–${q.toFixed(d)}° ${hi<=0?'S':'N'}`}
+function latStr(la){return Math.abs(la).toFixed(Math.abs(la)<10?1:0)+'° '+(la<0?'S':'N')}
+function imgLat(){const span=LATN-LATS;return [LATN-span*RECT[1]/(N-1),LATN-span*RECT[3]/(N-1)]}
+function geoText(){const [a,b]=imgLat(),rw=RECT[2]-RECT[0],rh=RECT[3]-RECT[1],hk=GEO.widthKm*rh/rw;const ls=$('#latSpan');if(ls)ls.textContent=latRange(b,a);
+ const ak=$('#acrossKm');if(ak)ak.textContent=Math.round(GEO.widthKm).toLocaleString('en')+(Math.abs(rw-rh)>1?' × '+Math.round(hk).toLocaleString('en'):'');}
+function setRegime(){setGeometry(1560,42,[0,0,N,N])}
+setRegime();
+// test worlds (for the checks against the real-world tables): open ocean with one small island; one large low continent with sea round it
+async function testWorld(kind,km,la,rect,ext){const H=new Float32Array(HR*HR),R=rect||[0,0,N,N],f=HR/N,x0=R[0]*f,y0=R[1]*f,x1=R[2]*f,y1=R[3]*f;
+ const IN=new Uint8Array(HR*HR);
+ for(let Y=0;Y<HR;Y++)for(let X=0;X<HR;X++){const k=Y*HR+X;if(X<x0||X>=x1||Y<y0||Y>=y1)continue;IN[k]=1;const u=(X-x0)/(x1-x0),v=(Y-y0)/(y1-y0);let h=0;
+  if(kind==='ocean'){const r=Math.hypot(u-0.5,v-0.5);h=r<0.03?0.5+0.5*(1-r/0.03):0}
+  else if(kind==='cont'){const a=Math.min(u-0.18,0.82-u)/0.04,b=kind==='cont'?1:0;h=a>0?0.3+0.25*Math.min(1,a)*(0.6+0.4*Math.sin(u*37)*Math.sin(v*29)):0}
+  else if(kind==='isle'){const r=Math.hypot((u-0.5)*1.2,v-0.5);h=r<0.3?0.3+0.6*(1-r/0.3):0}
+  H[k]=h}
+ H.inside=IN;H.rect=R.slice();$('#wKm').value=String(km);$('#wLatN').value=String(la);
+ setGeometry(km,la,R,ext);PEAK=kind==='isle'?2000:400;const W=makeWorld(H,0.1,PEAK);WORLD.custom=true;WORLD.name='test '+kind;await applyWorld(W.grid,W.mask,null);running=false}
+function diagWind(){let n=0,su=0,sv=0,su2=0,sv2=0,sp=0,g2=0,gsp=0,u02=0,sp0=0,pm=0,p2=0;
+ for(let y=RECT[1]+3;y<RECT[3]-3;y+=2)for(let x=RECT[0]+3;x<RECT[2]-3;x+=2){const i=y*N+x;if(!OCN[i])continue;n++;
+  su+=U[i];sv+=V[i];su2+=U[i]*U[i];sv2+=V[i]*V[i];sp+=Math.hypot(U[i],V[i]);
+  const f=fEff(latOf(y)),gx=(PD[i+1]-PD[i-1])*100/(2*CELL),gy=(PD[i+N]-PD[i-N])*100/(2*CELL),ug=Math.hypot(gx,gy)/(RHO*Math.abs(f));g2+=ug*ug;gsp+=ug;
+  u02+=U0[i]*U0[i]+V0[i]*V0[i];sp0+=Math.hypot(U0[i],V0[i]);pm+=PD[i];p2+=PD[i]*PD[i]}
+ return {n,um:su/n,vm:sv/n,urms:Math.sqrt(su2/n-(su/n)**2),vrms:Math.sqrt(sv2/n-(sv/n)**2),sp:sp/n,geoMean:gsp/n,geoRms:Math.sqrt(g2/n),sp0:sp0/n,rms0:Math.sqrt(u02/n),pSpatialSd:Math.sqrt(p2/n-(pm/n)**2),bg:[bg.ub,bg.vb],sys:cyc.length}}
+let CAPT=0;
+window.SIM={geoInfo:()=>({LATN,LATS,img:imgLat(),ext:GEO.ext,stretch:GEO.stretch,lat:GEO.lat,SOUTH,rect:Array.from(RECT)}),pick:k=>{let b=-1,bv=-1;const mx=Math.round((RECT[2]-RECT[0])*0.07),m0=Math.round((RECT[3]-RECT[1])*0.1),m1=Math.round((RECT[3]-RECT[1])*0.14);for(let i=0;i<NN;i++){if(!INR[i])continue;const x=i%N,y=(i/N)|0;if(x<RECT[0]+mx||x>RECT[2]-mx||y<RECT[1]+m0||y>RECT[3]-m1)continue;const v=k==='rain'?(LAND[i]?PR[i]:-1):k==='wind'?(OCN[i]?Math.hypot(U[i],V[i]):-1):k==='tide'?(OCN[i]?TRNG[i]:-1):-1;if(v>bv){bv=v;b=i}}return b<0?null:{x:b%N,y:(b/N)|0,v:bv,rect:Array.from(RECT)}},sums:()=>{const o={},T={Ts:()=>Ts,SST:()=>SST,Ta:()=>Ta,Tb:()=>Tb,q:()=>q,qb:()=>qb,c:()=>c,cb:()=>cb,S:()=>S,M:()=>M,PR:()=>PR,U:()=>U,V:()=>V,U0:()=>U0,V0:()=>V0,PA:()=>PA,UO:()=>UO,VO:()=>VO,UO0:()=>UO0,VO0:()=>VO0,PO:()=>PO,PTH:()=>PTH,PD:()=>PD,RHS:()=>RHS,DXA:()=>DXA,DYA:()=>DYA,DXT:()=>DXT,DYT:()=>DYT,TF:()=>TF,TFb:()=>TFb,DXO:()=>DXO,DYO:()=>DYO,CONV:()=>CONV,TMP:()=>TMP,UOS:()=>UOS,VOS:()=>VOS,UT:()=>UT,VT:()=>VT,PT:()=>PT,DU:()=>DU,DV:()=>DV,DS:()=>DS,KM:()=>KM,KH:()=>KH,KHb:()=>KHb,KL:()=>KL,KU:()=>KU,KB:()=>KB,KT:()=>KT,SHW:()=>SHW,DCV:()=>DCV,DZS:()=>DZS,ETA:()=>ETA,SG:()=>SG,SGX:()=>SGX,SGY:()=>SGY,SGR:()=>SGR,MIXF:()=>MIXF,TSL:()=>TSL,ICE:()=>ICE,SNF:()=>SNF,CVM:()=>CVM,FGM:()=>FGM,PDP:()=>PDP,C0:()=>C0,P0:()=>P0,PHA:()=>PHA,PHO:()=>PHO,AXA:()=>AXA,AYA:()=>AYA,AXO:()=>AXO,AYO:()=>AYO};for(const k in T){try{const A=T[k]();let s=0;for(let i=0;i<A.length;i++)s+=A[i]*(1+(i%7));o[k]=s}catch(e){o[k]='-'}}o.t=t;o.hOff=hOff;o.acc=acc;try{o.bg=JSON.stringify(bg)}catch(e){}try{o.syn=JSON.stringify(SYN)}catch(e){}return o},arr:n=>({c,q,SHW,DCV,DZS,KM,KH,KL,KU,KB,KT,Ta,Ts,TF,SST,CDIST,E,INR,OCN,PR,U,V,CONV,LSC,GX,GY})[n],kinds:()=>{const L=[0,0,0,0,0,0],O=[0,0,0,0,0,0],A=[KM,KH,KL,KU,KB,KT];let nl=0,no=0;for(let i=0;i<NN;i++){if(!INR[i])continue;if(LAND[i]){nl++;for(let k=0;k<6;k++)L[k]+=A[k][i]}else if(OCN[i]){no++;for(let k=0;k<6;k++)O[k]+=A[k][i]}}return [L.map(v=>v/nl),O.map(v=>v/no)]},cl:()=>{let a=0,b=0,na=0,nb=0,cl=0,hi=0;for(let i=0;i<NN;i++){if(!INR[i])continue;if(LAND[i]){a+=KT[i];na++;if(KT[i]<0.3)cl++;hi+=KH[i]}else if(OCN[i]){b+=KT[i];nb++}}return [a/na,b/nb,cl/na,hi/na]},seed:n=>{let st=(n*2654435761)>>>0;mrnd=()=>{st=(st+0x6D2B79F5)>>>0;let v=st;v=Math.imul(v^(v>>>15),v|1);v^=v+Math.imul(v^(v>>>7),v|61);return ((v^(v>>>14))>>>0)/4294967296}},cap:(on,res)=>{REC.offline=!!on;CAPT=performance.now();while(JOBS.length)JOBS.shift()();acc=0;VCLK=on?CAPT:null;if(!on)VNOW=null;if(res)SKG.res=res},frame:dts=>{fdt=dts*60;if(ready&&running)advance(dts,0);if(acc>3)acc=3;CAPT+=1000*dts;VNOW=VCLK=CAPT;render();VNOW=null;if(ready){ui();if(frame%40===0)renderStats()}frame++},rck:()=>({n:RCK.n,m:Array.from(RCK.m),x:RCK.x,ref:rckRef(),doy:doy()}),skyK:a=>{SKG.K=a},skyX:(a,b)=>{if(a)SKG.X=a;if(b)SKG.Y=b},skyG:()=>SKG,skyInfo:()=>({ok:SKG.ok,err:SKG.err||null,res:SKG.res,gen:SKY.gen,ph:SKG.ph}),setHour:h=>{hOff=((h-(t*DT/3600)%24)%24+24)%24},zoom:(f,x,y)=>{view.zoomAt(x??view.CW/2,y??view.CH/2,f)},fit:()=>view.fit(),diagWind,testWorld,windCal,K:KC,SKC,geo:async(km,la)=>{$('#wKm').value=String(km);$('#wLatN').value=String(la);await reshapeBlightmarch(true)},spawnStorm,cyc:()=>cyc.map(s=>[s.x|0,s.y|0,+(s.A*s.k).toFixed(1),s.age,s.life|0,Math.round(s.R/1000)]),calib,tide:()=>TIDE,basins:()=>{const id=new Int32Array(NN).fill(-1),out=[];let n=0;for(let s=0;s<NN;s++){if(!OCN[s]||id[s]>=0)continue;const q=[s];id[s]=n;let c=0,rm=0,rs=0,edge=0,sx=0,sy=0,dm=0;while(q.length){const i=q.pop();c++;rs+=TRNG[i];if(TRNG[i]>rm)rm=TRNG[i];const x=i%N,y=(i/N)|0;sx+=x;sy+=y;dm+=depthM(DEP[i]);if(x===0||y===0||x===N-1||y===N-1)edge=1;for(const j of [i-1,i+1,i-N,i+N]){if(j<0||j>=NN)continue;if(Math.abs((j%N)-x)>1)continue;if(OCN[j]&&id[j]<0){id[j]=n;q.push(j)}}}out.push({n:c,edge,rmax:+rm.toFixed(2),rmean:+(rs/c).toFixed(2),x:Math.round(sx/c),y:Math.round(sy/c),dep:Math.round(dm/c)});n++}return out},setWind,parseDir,lakes:()=>LAKES.map(k=>({n:k.n,area:k.area,L:k.L,h:k.h,T:k.T,tide:k.tide,lvl:k.lvl,ax:k.ax,ex:k.ex,wind:k.wind})),tideStats,tideInfo,moonNow,cot:()=>COT&&COT.labels.length,setLayer,wind:()=>({auto:WIND.auto,dir:WIND.dir,from:bg.from,spd:bg.spd}),gstat:()=>{const a=[];for(let i=0;i<NN;i++)if(FGM[i]>0)a.push(FGM[i]);a.sort((x,y)=>x-y);return [0.5,0.9,0.98,0.995].map(q=>a[Math.floor(a.length*q)].toFixed(3))},seekTo,setRegime,curY:()=>curY,step,get t(){return t},stats:()=>(computeStats(),stats),jumpSeason,tunnels:()=>tunnels,channels:()=>channels,curY:()=>curY,ACC,LAND,landN:()=>landN,setRun:v=>running=v};
+dayCycle=true;setLayer('weather');setSpeed(0.08);if(!running)$('#pp').textContent='Play';
+// ================= YOUR OWN WORLD: upload a heightmap =================
+// The image becomes the height of the land: light = high, dark = low. Everything the model needs is made from it:
+// sea and lakes (below the sea level you choose), sea depth (deeper away from the coast, and where the image is darker),
+// plants (more in low, mild land), a shaded relief map, and the fine coastline. Its width in km and its centre latitude come from the two boxes in the panel.
+const WORLD={name:'Blightmarch',custom:false,H:null,src:null,peak:2800,sea:null,fileName:''};
+const HR=1000;
+function setWorldMsg(t){$('#wMsg').textContent=t}
+async function readHeightFile(file){
+ const ok=/\.(svg|png|webp|jpe?g)$/i.test(file.name)||/^image\/(svg\+xml|png|webp|jpeg)$/.test(file.type);
+ if(!ok)throw new Error('Use an SVG, PNG, WebP or JPG image.');
+ const url=URL.createObjectURL(file),img=new Image();img.src=url;
+ try{await img.decode()}catch(e){URL.revokeObjectURL(url);throw new Error('This image cannot be read.')}
+ let w=img.naturalWidth||HR,h=img.naturalHeight||HR;
+ // the whole image fits in the square map; any space left over is open sea
+ const c=document.createElement('canvas');c.width=c.height=HR;const x=c.getContext('2d',{willReadFrequently:true});x.fillStyle='#000';x.fillRect(0,0,HR,HR);
+ const s=Math.min(HR/w,HR/h),dw=w*s,dh=h*s;x.imageSmoothingQuality='high';x.drawImage(img,(HR-dw)/2,(HR-dh)/2,dw,dh);URL.revokeObjectURL(url);
+ const d=x.getImageData(0,0,HR,HR).data,H=new Float32Array(HR*HR),IN=new Uint8Array(HR*HR);let lo=1,hi=0;
+ const x0=Math.floor((HR-dw)/2)+1,y0=Math.floor((HR-dh)/2)+1,x1=Math.ceil((HR+dw)/2)-1,y1=Math.ceil((HR+dh)/2)-1;
+ for(let k=0;k<HR*HR;k++){const X=k%HR,Y=(k/HR)|0,a=d[k*4+3]/255,v=(0.299*d[k*4]+0.587*d[k*4+1]+0.114*d[k*4+2])/255*a;H[k]=v;
+  if(X>=x0&&X<x1&&Y>=y0&&Y<y1){IN[k]=1;if(v<lo)lo=v;if(v>hi)hi=v}}
+ if(hi-lo<0.02)throw new Error('The image is flat: it has no differences in height.');
+ // heights inside the image run from 0 to 1; the space outside the image is open sea
+ for(let k=0;k<HR*HR;k++)H[k]=IN[k]?Math.max(0,(H[k]-lo)/(hi-lo)):0;
+ H.inside=IN;H.rect=[Math.round((HR-dw)/2/5),Math.round((HR-dh)/2/5),Math.round((HR+dw)/2/5),Math.round((HR+dh)/2/5)];return H}
+function autoSea(H){ // a flat floor of dark pixels is sea; otherwise put about 45% of the map under the sea
+ const hist=new Uint32Array(101);let n=0;for(let k=0;k<H.length;k+=7)if(!H.inside||H.inside[k]){hist[Math.min(100,Math.round(H[k]*100))]++;n++}let cum=0;for(let b=0;b<=100;b++){cum+=hist[b];if(b<=4&&cum/n>0.15)return Math.min(0.5,(b+2)/100)}
+ cum=0;for(let b=0;b<=100;b++){cum+=hist[b];if(cum/n>=0.45)return Math.max(0.05,Math.min(0.7,b/100))}return 0.3}
+function makeWorld(H,sea,peak){
+ // 1. 200 x 200 model grid (each cell = the mean of 5 x 5 image pixels)
+ const g=new Float32Array(NN),f=HR/N;
+ for(let y=0;y<N;y++)for(let x=0;x<N;x++){let s=0;for(let dy=0;dy<f;dy++)for(let dx=0;dx<f;dx++)s+=H[(y*f+dy)*HR+x*f+dx];g[y*N+x]=s/(f*f)}
+ // 2. water: sea is water joined to the map edge (or any large water body); small closed water bodies are lakes
+ const wet=new Uint8Array(NN),comp=new Int32Array(NN).fill(-1),cls=new Uint8Array(NN).fill(255);for(let i=0;i<NN;i++)wet[i]=g[i]<=sea?1:0;
+ let nc=0;const sizes=[],edge=[];
+ for(let i0=0;i0<NN;i0++){if(!wet[i0]||comp[i0]>=0)continue;const st=[i0];comp[i0]=nc;let sz=0,ed=false;
+  while(st.length){const i=st.pop(),x=i%N,y=(i/N)|0;sz++;if(x===0||y===0||x===N-1||y===N-1)ed=true;
+   for(const j of [x>0?i-1:-1,x<N-1?i+1:-1,y>0?i-N:-1,y<N-1?i+N:-1])if(j>=0&&wet[j]&&comp[j]<0){comp[j]=nc;st.push(j)}}
+  sizes.push(sz);edge.push(ed);nc++}
+ const isSea=k=>edge[k]||sizes[k]>NN*0.015;
+ // 3. sea depth: a shelf near the coast that falls to deep ocean about 170 km out; darker image = deeper
+ const dist=new Float32Array(NN).fill(1e9),q=[];for(let i=0;i<NN;i++)if(!(wet[i]&&isSea(comp[i]))){dist[i]=0;q.push(i)}
+ for(let h=0;h<q.length;h++){const i=q[h],x=i%N,y=(i/N)|0;for(const j of [x>0?i-1:-1,x<N-1?i+1:-1,y>0?i-N:-1,y<N-1?i+N:-1])if(j>=0&&dist[j]>dist[i]+1){dist[j]=dist[i]+1;q.push(j)}}
+ if(q.length===0)dist.fill(40);
+ let dlo=1,dhi=0;for(let i=0;i<NN;i++)if(wet[i]){const v=sea-g[i];if(v<dlo)dlo=v;if(v>dhi)dhi=v}const dr=dhi-dlo;
+ for(let i=0;i<NN;i++){if(!wet[i])continue;if(!isSea(comp[i])){cls[i]=128;continue}
+  const hd=dr>0.03?(sea-g[i]-dlo)/dr:1,ramp=Math.min(1,dist[i]*CELL/170000);cls[i]=Math.max(1,Math.min(120,Math.round((0.06+0.94*ramp*(0.35+0.65*hd))*120)))}
+ // 4. the grid as the page's map data: R = height, G = class (255 land, 128 lake, 0–120 sea depth), B = plants
+ // land height runs from the lowest land (the coast, near 0 m) to the highest point (the peak you set)
+ let lmin=1;for(let i=0;i<NN;i++)if(cls[i]===255&&g[i]<lmin)lmin=g[i];lmin=Math.max(sea,lmin-0.004);let lmax=0;for(let i=0;i<NN;i++)if(cls[i]===255&&g[i]>lmax)lmax=g[i];
+ const ee=new Float32Array(NN).fill(-1);for(let i=0;i<NN;i++)if(cls[i]===255)ee[i]=Math.max(0,Math.min(1,(g[i]-lmin)/Math.max(1e-6,lmax-lmin)));
+ // a lake surface lies at the height of its lowest shore
+ for(let pass=0;pass<60;pass++){let ch=0;for(let i=0;i<NN;i++){if(cls[i]!==128||ee[i]>=0)continue;const x=i%N,y=(i/N)|0;let m=2;
+   for(const j of [x>0?i-1:-1,x<N-1?i+1:-1,y>0?i-N:-1,y<N-1?i+N:-1])if(j>=0&&ee[j]>=0&&ee[j]<m)m=ee[j];if(m<2){ee[i]=m;ch++}}if(!ch)break}
+ const d=new Uint8ClampedArray(NN*4);
+ for(let i=0;i<NN;i++){const e=Math.max(0,ee[i]);d[i*4]=cls[i]===255||cls[i]===128?Math.round(255*(SEA+(1-SEA)*e)):0;d[i*4+1]=cls[i];
+  d[i*4+2]=cls[i]===255?Math.round(255*Math.max(0.05,Math.min(0.85,0.85*Math.pow(1-e,1.6)))):0;d[i*4+3]=255}
+ // 5. fine coastline (1000 x 1000) for sharp coasts
+ const M=new Uint8Array(HR*HR);for(let k=0;k<HR*HR;k++){const X=k%HR,Y=(k/HR)|0,i=((Y/f)|0)*N+((X/f)|0);M[k]=H[k]<=sea&&cls[i]!==128?255:0}
+ return {grid:d,mask:M,cls,g,sea,peak,lmin,lmax}}
+function reliefMap(H,W){ // a shaded relief map of the uploaded world, in the colours of an atlas: green lowland, tan hills, brown and grey mountains, snow on the peaks
+ const c=document.createElement('canvas');c.width=c.height=HR;const x=c.getContext('2d'),im=x.createImageData(HR,HR),o=im.data,sea=W.sea,f=HR/N;
+ const LANDC=[[0,[118,142,84]],[0.05,[126,148,86]],[0.15,[148,154,94]],[0.3,[170,152,106]],[0.48,[152,130,106]],[0.66,[140,130,126]],[0.82,[180,178,176]],[0.92,[236,236,234]],[1,[250,250,250]]];
+ const SEAC=[[0,[38,96,120]],[0.25,[18,66,104]],[0.6,[6,40,80]],[1,[0,20,51]]];
+ const ramp=(P,v)=>{let j=0;while(j<P.length-2&&P[j+1][0]<=v)j++;const [a,ca]=P[j],[b,cb]=P[j+1],w=Math.max(0,Math.min(1,(v-a)/(b-a)));return [ca[0]+(cb[0]-ca[0])*w,ca[1]+(cb[1]-ca[1])*w,ca[2]+(cb[2]-ca[2])*w]};
+ // fine grain and large patches (no flat colour areas): value noise from a hash, the same on each computer
+ const hsh=(a,b)=>{let h=Math.imul(a,374761393)+Math.imul(b,668265263)|0;h=Math.imul(h^(h>>>13),1274126177);return ((h^(h>>>16))>>>0)/4294967296};
+ const vn=(a,b)=>{const a0=Math.floor(a),b0=Math.floor(b),fa=a-a0,fb=b-b0,sa=fa*fa*(3-2*fa),sb=fb*fb*(3-2*fb);return (hsh(a0,b0)*(1-sa)+hsh(a0+1,b0)*sa)*(1-sb)+(hsh(a0,b0+1)*(1-sa)+hsh(a0+1,b0+1)*sa)*sb};
+ const ex=W.peak/Math.max(0.05,W.lmax-W.lmin)/(2*1560000/HR)*4; // slope in m/m from the 2-pixel difference, with 4x vertical exaggeration so hills show
+ for(let Y=0;Y<HR;Y++)for(let X=0;X<HR;X++){const k=Y*HR+X,h=H[k];
+  const hx=(H[Y*HR+Math.min(HR-1,X+1)]-H[Y*HR+Math.max(0,X-1)])*ex,hy=(H[Math.min(HR-1,Y+1)*HR+X]-H[Math.max(0,Y-1)*HR+X])*ex;
+  const sh=Math.max(0,(hx+hy+1.4)/(Math.hypot(hx,hy,1)*1.99));// sun in the north-west, 45° high
+  const gx=Math.min(N-1.001,Math.max(0,X/f-0.5)),gy=Math.min(N-1.001,Math.max(0,Y/f-0.5)),i=(gy|0)*N+(gx|0);
+  let col,s;
+  if(h>sea){const e=Math.max(0,Math.min(1,(h-W.lmin)/Math.max(1e-6,W.lmax-W.lmin)));col=ramp(LANDC,e);
+   const dry=(vn(X/47+9.1,Y/47+3.7)-0.5)*(1-Math.min(1,e*2.4)); // lowland: some areas are a little more dry, some more green
+   col=[col[0]*(1+dry*0.26),col[1]*(1+dry*0.04),col[2]*(1-dry*0.22)];
+   if(e<0.014){const w=0.5*(1-e/0.014);col=[col[0]+(204-col[0])*w,col[1]+(192-col[1])*w,col[2]+(148-col[2])*w]} // a pale strip along the coast
+   s=(0.38+0.84*sh)*(0.92+0.1*vn(X/2.6,Y/2.6)+0.08*vn(X/11,Y/11))}
+  else if(W.cls[i]===128){col=[52,118,150];s=0.95}
+  else{const dd=W.cls[i]<=120?W.cls[i]/120:1;col=ramp(SEAC,dd);s=0.85+0.2*sh}
+  o[k*4]=Math.min(255,col[0]*s);o[k*4+1]=Math.min(255,col[1]*s);o[k*4+2]=Math.min(255,col[2]*s);o[k*4+3]=255}
+ x.putImageData(im,0,0);return c}
+function drawBg(){try{const t=document.createElement('canvas');t.width=t.height=24;const tx=t.getContext('2d');tx.imageSmoothingQuality='high';tx.drawImage(mapImg,0,0,24,24);
+ const b=$('#bgc').getContext('2d');b.clearRect(0,0,256,256);b.imageSmoothingEnabled=true;b.imageSmoothingQuality='high';b.filter='blur(10px)';b.drawImage(t,-16,-16,288,288);b.filter='none';b.fillStyle='rgba(8,10,8,.45)';b.fillRect(0,0,256,256)}catch(_){}}
+function setLandText(){const km=Math.round(landN*(CELL/1000)**2/10000)*10000;$('#landKm').textContent=km.toLocaleString('en');$('#worldName').textContent=WORLD.name}
+async function applyWorld(grid,mask,mapSrc){
+ const wasRunning=running;running=false;ready=false;try{stopTour()}catch(_){}
+ if(mapSrc){mapImg.src=mapSrc;await mapImg.decode()}
+ MASK.set(mask);maskReady=true;
+ for(const A of [E,LAND,LAKE,OCN,DEP,VEG,NEARM,STRAIT,ICE,S,M,SNF,PR])A.fill(0);landN=0;initStatic(grid);
+ padDone=false;initCurrents();
+ sites=[];tunnels=[];channels=[];strikes=[];probeI=-1;$('#pt').hidden=true;probe();
+ rKey='';wxKey='';isoC.k='';TW.key='';TS.key='';for(const R of RC){R.w=0;R.h=0}
+ start();[3,0,1,2].forEach(drawSeasonMap);drawBg();setLandText();ready=true;running=wasRunning||true;$('#pp').textContent='Pause';view.fit()}
+let BUILT=null; // the built-in Blightmarch data, kept to go back to it
+async function buildFromFile(){const file=$('#wFile').files[0]||WORLD.file;if(!file&&!WORLD.H)return reshapeBlightmarch();
+ $('#wGo').disabled=true;const T=$('#seekT');
+ try{
+  if(file&&file!==WORLD.file){setWorldMsg('Reading the image…');WORLD.H=await readHeightFile(file);WORLD.file=file;WORLD.fileName=file.name;WORLD.sea=null;geoPreview();
+   const a=autoSea(WORLD.H);$('#wSea').value=String(Math.round(a*100));$('#wSeaV').textContent=Math.round(a*100)+'%'}
+  const sea=+$('#wSea').value/100,peak=Math.max(200,Math.min(9000,+$('#wPeak').value||2800));
+  T.textContent='Building the world: land, sea, lakes, currents…';T.hidden=false;await new Promise(r=>setTimeout(r,30));
+  if(!BUILT)BUILT={grid:null,mask:MASK.slice(),src:mapImg.src,peak:PEAK};
+  const G=geoIn();if(G.bad){T.hidden=true;setWorldMsg(G.bad);return}setGeometry(G.km,G.la,WORLD.H.rect,G.ext);PEAK=peak;const W=makeWorld(WORLD.H,sea,peak);const land=W.cls.reduce((a,v)=>a+(v===255?1:0),0);
+  const inN=INRN;if(land<inN*0.01){T.hidden=true;setWorldMsg('Almost no land at this sea level. Move the sea level down.');return}
+  if(land>inN*0.97){T.hidden=true;setWorldMsg('Almost no sea at this sea level. Move the sea level up.');return}
+  const rc=reliefMap(WORLD.H,W),url=await new Promise(r=>rc.toBlob(b=>r(URL.createObjectURL(b)),'image/png'));
+  if(WORLD.mapURL)URL.revokeObjectURL(WORLD.mapURL);WORLD.mapURL=url;
+  WORLD.name=WORLD.fileName.replace(/\.[^.]+$/,'').slice(0,40)||'Your world';WORLD.custom=true;
+  await applyWorld(W.grid,W.mask,url);T.hidden=true;
+  setWorldMsg(`${WORLD.name}: ${Math.round(landN/INRN*100)}% land, highest peak ${peak.toLocaleString('en')} m. Now calculating the four seasons…`);
+  $('#wBack').hidden=false;await runSeasons();setWorldMsg(`${WORLD.name}: ${Math.round(landN/INRN*100)}% land, highest peak ${peak.toLocaleString('en')} m. Four-season statistics are in the Statistics tab.`)
+ }catch(e){T.hidden=true;setWorldMsg(e.message||'This image cannot be used.')}finally{$('#wGo').disabled=false}}
+// Blightmarch itself with another width and latitude
+async function reshapeBlightmarch(skip){if(!ready)return;const G=geoIn(),T=$('#seekT');if(G.bad){setWorldMsg(G.bad);return}$('#wGo').disabled=true;
+ try{T.textContent='Moving Blightmarch…';T.hidden=false;await new Promise(r=>setTimeout(r,30));
+  if(!BUILT)BUILT={grid:null,mask:MASK.slice(),src:mapImg.src,peak:PEAK};
+  setGeometry(G.km,G.la,[0,0,N,N],G.ext);PEAK=BUILT.peak;const c2=document.createElement('canvas');c2.width=c2.height=N;const x=c2.getContext('2d');x.drawImage(gridImg,0,0);
+  WORLD.custom=false;WORLD.name='Blightmarch';await applyWorld(x.getImageData(0,0,N,N).data,BUILT.mask,BUILT.src);T.hidden=true;$('#wBack').hidden=false;if(skip===true)return;
+  setWorldMsg(`Blightmarch at ${$('#wGeo').textContent}. Now calculating the four seasons…`);await runSeasons();setWorldMsg(`Blightmarch at ${$('#wGeo').textContent}. Four-season statistics are in the Statistics tab.`)}
+ finally{T.hidden=true;$('#wGo').disabled=false}}
+async function backToBlightmarch(){if(!BUILT)return;const T=$('#seekT');T.textContent='Going back to Blightmarch…';T.hidden=false;await new Promise(r=>setTimeout(r,30));
+ $('#wKm').value='1560';$('#wLat').value=$('#wLatN').value='42';$('#wN').value='49';$('#wS').value='35';latMode('c');WORLD.H=null;WORLD.file=null;$('#wFile').value='';setGeometry(1560,42,[0,0,N,N]);geoPreview();PEAK=BUILT.peak;const c2=document.createElement('canvas');c2.width=c2.height=N;const x=c2.getContext('2d');x.drawImage(gridImg,0,0);
+ WORLD.custom=false;WORLD.name='Blightmarch';await applyWorld(x.getImageData(0,0,N,N).data,BUILT.mask,BUILT.src);T.hidden=true;$('#wBack').hidden=true;SEAS.res=null;renderSeasons();setWorldMsg('Back to Blightmarch.')}
+
+// ================= FOUR-SEASON ANALYSIS =================
+// One full model year is run as fast as the computer allows (1,825 steps of 30 minutes, the model's compressed year).
+// The whole map is sampled every 6 steps and each sample goes to its season. Rainfall totals are scaled to a full real season.
+const SEAS={on:false,res:null};const SNAME=['Spring','Summer','Autumn','Winter'],SORD=[3,0,1,2];
+function newSeasonAcc(){return {n:0,tL:0,tS:0,tmin:1e9,tmini:-1,tmax:-1e9,tmaxi:-1,frost:0,sst:0,sstmin:1e9,sstmax:-1e9,wind:0,wmax:0,wmaxi:-1,gale:0,dir:new Array(8).fill(0),
+ cloud:0,rh:0,fog:0,wet:0,wetL:0,snowFrac:0,snowFracN:0,water:0,snowL:0,smax:0,smaxi:-1,ice:0,pmin:1e9,pmini:-1,pmax:-1e9,pmaxi:-1,pmean:0,storms:0,deep:0,surge:-1e9,surgei:-1,bands:[0,1,2].map(()=>({t:0,p:0,w:0,s:0}))}}
+async function runSeasons(){if(SEAS.on||!ready)return;SEAS.on=true;const wasRunning=running;running=false;try{stopTour()}catch(_){}
+ const T=$('#seekT'),btn=$('#seasGo');if(btn)btn.disabled=true;
+ const A=[0,1,2,3].map(newSeasonAcc),seen=new Set();DEFER=false;while(JOBS.length)JOBS.shift()();
+ // spin up for one model day, then run exactly one model year: 1 Dec – 30 Nov
+ if(!TIDE.ready&&COASTC.length){T.hidden=false;for(let k=0;k<300&&!TIDE.ready;k++){T.textContent=`Calculating the tides… ${Math.round(TIDE.prog*100)}%`;await new Promise(r=>setTimeout(r,100))}}
+ hOff=0;t=Math.round(334/365*SPY)-48;equilibrate();lastS=-1;for(let k=0;k<48;k++)step();
+ const t0=t,total=SPY;let done=0;
+ await new Promise(res=>{const run=()=>{const c0=performance.now();
+   while(done<total&&performance.now()-c0<45){step();done++;
+    for(const k of cyc)if(k.low&&!seen.has(k)&&k.A*k.k<-8&&k.x>=RECT[0]&&k.x<RECT[2]&&k.y>=RECT[1]&&k.y<RECT[3]){seen.add(k);A[seasonOf(doy())].storms++}
+    if(done%6===0){const s=seasonOf(doy()),a=A[s],S=mapStats();a.n++;
+     a.tL+=S.m(S.tL);a.tS+=S.m(S.tS);if(S.tL.min<a.tmin){a.tmin=S.tL.min;a.tmini=S.tL.imin}if(S.tL.max>a.tmax){a.tmax=S.tL.max;a.tmaxi=S.tL.imax}a.frost+=S.frost/Math.max(1,S.landN);
+     a.sst+=S.m(S.sst);a.sstmin=Math.min(a.sstmin,S.sst.min);a.sstmax=Math.max(a.sstmax,S.sst.max);
+     a.wind+=S.m(S.wA);if(S.wA.max>a.wmax){a.wmax=S.wA.max;a.wmaxi=S.wA.imax}a.gale+=S.bfH.slice(8).reduce((p,q)=>p+q,0)/S.all;S.dirH.forEach((v,k)=>a.dir[k]+=v);
+     a.cloud+=S.cloud/S.all;a.rh+=S.m(S.rh);a.fog+=S.fog;a.wet+=S.raining/S.all;a.wetL+=S.wetL/Math.max(1,S.landN);if(S.raining){a.snowFrac+=S.snowing/S.raining;a.snowFracN++}a.water+=S.water;
+     a.snowL+=S.snowL/Math.max(1,S.landN);if(S.snow.n&&S.snow.max>a.smax){a.smax=S.snow.max;a.smaxi=S.snow.imax}a.ice+=S.ice;
+     {const TS=tideStats();if(TS.n&&TS.lmax>a.surge){a.surge=TS.lmax;a.surgei=TS.lmaxi}}a.pmean+=S.m(S.pA);if(S.pA.min<a.pmin){a.pmin=S.pA.min;a.pmini=S.pA.imin}if(S.pA.max>a.pmax){a.pmax=S.pA.max;a.pmaxi=S.pA.imax}a.deep+=S.deep.max;
+     S.bands.forEach((B,k)=>{const o=a.bands[k];o.t+=B.t/Math.max(1,B.n);o.p+=B.p/Math.max(1,B.n);o.w+=B.w/Math.max(1,B.n);o.s+=B.s/Math.max(1,B.n)})}
+    if(t%60===0)computeStats()}
+   T.textContent=`Calculating the four seasons… ${Math.round(done/total*100)}%  (${SNAME[seasonOf(doy())]})`;T.hidden=false;
+   if(done<total)setTimeout(run,0);else res()};run()});
+ // seasonal rainfall from the season accumulators, scaled to a full season
+ const res=SORD.map(s=>{const a=A[s],n=Math.max(1,a.n),acc=ACC[s];let sum=0,mx=-1,mxi=-1,mn=1e9,mni=-1,ln=0;
+   const vals=[];for(let i=0;i<NN;i++)if(LAND[i]){const v=acc[i]*COMP;vals.push(v);sum+=v;ln++;if(v>mx){mx=v;mxi=i}if(v<mn){mn=v;mni=i}}vals.sort((p,q)=>p-q);const p10=vals.length?vals[Math.floor(vals.length*0.1)]:0;
+   const dirs=['N','NE','E','SE','S','SW','W','NW'];
+   return {s,name:SNAME[s],tL:a.tL/n,tS:a.tS/n,tmin:a.tmin,tmini:a.tmini,tmax:a.tmax,tmaxi:a.tmaxi,frost:a.frost/n*100,sst:a.sst/n,sstmin:a.sstmin,sstmax:a.sstmax,
+    wind:a.wind/n,wmax:a.wmax,wmaxi:a.wmaxi,gale:a.gale/n*100,dir:dirs[a.dir.indexOf(Math.max(...a.dir))],cloud:a.cloud/n*100,rh:a.rh/n,fog:a.fog/n*CELLKM2,
+    wet:a.wet/n*100,wetL:a.wetL/n*100,snowFrac:a.snowFracN?a.snowFrac/a.snowFracN*100:0,rain:sum/Math.max(1,ln),p10,rmax:mx,rmaxi:mxi,rmin:mn,rmini:mni,
+    snowL:a.snowL/n*100,smax:a.smax,smaxi:a.smaxi,ice:a.ice/n*CELLKM2,pmean:a.pmean/n,pmin:a.pmin,pmini:a.pmini,pmax:a.pmax,pmaxi:a.pmaxi,storms:a.storms,deep:a.deep/n,surge:a.surge,surgei:a.surgei,
+    bands:a.bands.map(o=>({t:o.t/n,p:o.p/n,w:o.w/n,s:o.s/n*100}))}});
+ SEAS.res={world:WORLD.name,land:landN,res,wind:WIND.auto?'Auto (real-world wind of the latitude)':'from '+dirName(WIND.dir)+' ('+Math.round(WIND.dir)+'°)',tide:TIDE.ready&&TIDE.st?TIDE.st:null,lakes:LAKES.length};SEAS.on=false;T.hidden=true;if(btn)btn.disabled=false;
+ [0,1,2,3].forEach(drawSeasonMap);drawClim();computeStats();ui();running=wasRunning||true;$('#pp').textContent='Pause';
+ renderSeasons();setPressed('#tabSeg','t','stats');document.querySelectorAll('.pane').forEach(p=>p.hidden=p.id!=='pane-stats');renderStats();
+ const sc=$('#seasBox');if(sc)sc.scrollIntoView({block:'start'})}
+function renderSeasons(){const el=$('#seasOut');if(!el)return;const R=SEAS.res;
+ if(!R){el.innerHTML='<p class="cap2">Run one full model year and get the statistics of each season: temperature, wind, rain, snow, storms and sea. It takes 10 to 30 seconds.</p>';$('#seasCsv').hidden=true;return}
+ const r=R.res,col=v=>`<td>${v}</td>`,row=(l,f)=>`<tr><th>${l}</th>${r.map(x=>col(f(x))).join('')}</tr>`,P=i=>i>=0?`<button class="xl sm" data-i="${i}">${placeOf(i).replace(/ · [0-9.]+° [NS]$/,'')}</button>`:'–';
+ const tc=v=>`<span class="dot" style="background:${colT(v)}"></span>${fmt(v)} °C`;
+ el.innerHTML=`<p class="cap2">${R.world}: one full model year, sampled every 3 model hours. Rain and snow totals are scaled to a full real season. Wind: ${R.wind||'Auto'}.${R.tide?` Tides do not change with the season: largest range ${R.tide.rmax.toFixed(1)} m, mean along the coasts ${R.tide.rng.toFixed(1)} m.`:''}</p>
+ <div class="tw"><table class="st seas"><colgroup><col class="c0"><col><col><col><col></colgroup><tr><th></th>${r.map(x=>`<th>${x.name}</th>`).join('')}</tr>
+ <tr class="grp"><th colspan="5">Temperature, °C</th></tr>
+ ${row('Air over land',x=>`<span class="dot" style="background:${colT(x.tL)}"></span>${fmt(x.tL)}`)}${row('Air over sea',x=>fmt(x.tS))}${row('Coldest',x=>fmt(x.tmin))}${row('Warmest',x=>fmt(x.tmax))}${row('Sea surface',x=>fmt(x.sst))}${row('Coldest sea',x=>fmt(x.sstmin))}${row('Warmest sea',x=>fmt(x.sstmax))}
+ <tr class="grp"><th colspan="5">Rain and snow</th></tr>
+ ${row('Rain, land mean (mm)',x=>fmt(x.rain,0))}${row('Wettest place (mm)',x=>fmt(x.rmax,0))}${row('Driest place (mm)',x=>fmt(x.rmin,0))}${row('Driest 10% of land, up to (mm)',x=>fmt(x.p10,0))}${row('Land wet at a time',x=>x.wetL.toFixed(0)+'%')}${row('Falls as snow',x=>x.snowFrac.toFixed(0)+'%')}${row('Land below 0 °C',x=>x.frost.toFixed(0)+'%')}${row('Land under snow',x=>x.snowL.toFixed(0)+'%')}${row('Deepest snow (mm w.e.)',x=>fmt(x.smax,0))}${row('Cloud cover',x=>x.cloud.toFixed(0)+'%')}${row('Humidity',x=>x.rh.toFixed(0)+'%')}${row('Sea fog (km²)',x=>Math.round(x.fog).toLocaleString('en'))}${row('Ice (km²)',x=>Math.round(x.ice).toLocaleString('en'))}
+ <tr class="grp"><th colspan="5">Wind and pressure</th></tr>
+ ${row('Mean wind (m/s)',x=>fmt(x.wind))}${row('Beaufort force',x=>'F'+bft(x.wind))}${row('Main wind from',x=>x.dir)}${row('Strongest (m/s)',x=>fmt(x.wmax))}${row('Area at gale F8+',x=>x.gale.toFixed(1)+'%')}${row('Storms',x=>String(x.storms))}${row('Lowest (hPa)',x=>fmt(x.pmin,0))}${row('Highest (hPa)',x=>fmt(x.pmax,0))}${r.some(x=>x.surge>-1e8)?row('Highest sea level at a coast: tide + surge (m)',x=>x.surge>-1e8?sgn(x.surge):'–'):''}
+ <tr class="grp"><th colspan="5">By latitude, land</th></tr>
+ ${[2,1,0].map(b=>row(bandName(b)+' °C',x=>fmt(x.bands[b].t))).join('')}${[2,1,0].map(b=>row(bandName(b)+' mm/h',x=>fmt(x.bands[b].p,2))).join('')}
+ </table></div>
+ <h4 class="seh">Where the extremes are</h4>
+ <table class="st"><tr><th>Season</th><th>Coldest</th><th>Warmest</th><th>Wettest</th><th>Strongest wind</th></tr>${r.map(x=>`<tr><td>${x.name}</td><td>${P(x.tmini)}</td><td>${P(x.tmaxi)}</td><td>${P(x.rmaxi)}</td><td>${P(x.wmaxi)}</td></tr>`).join('')}</table>`;
+ el.querySelectorAll('.xl').forEach(b=>b.onclick=()=>{const i=+b.dataset.i;if(!(i>=0))return;probeI=i;$('#probeT').textContent=`Point readout · cell ${i%N}, ${(i/N)|0}`;probe();fillCard();ptPos='';$('#pt').hidden=false});
+ $('#seasCsv').hidden=false}
+function seasonsCSV(){const R=SEAS.res;if(!R)return '';const r=R.res,L=[['Measure',...r.map(x=>x.name)]];
+ const add=(l,f)=>L.push([l,...r.map(f)]);
+ add('Mean air temperature over land (°C)',x=>x.tL.toFixed(1));add('Mean air temperature over sea (°C)',x=>x.tS.toFixed(1));add('Coldest (°C)',x=>x.tmin.toFixed(1));add('Coldest place',x=>placeOf(x.tmini));
+ add('Warmest (°C)',x=>x.tmax.toFixed(1));add('Warmest place',x=>placeOf(x.tmaxi));add('Land below 0 °C (%)',x=>x.frost.toFixed(1));
+ add('Mean rainfall over land, full season (mm)',x=>x.rain.toFixed(0));add('Wettest (mm)',x=>x.rmax.toFixed(0));add('Wettest place',x=>placeOf(x.rmaxi));add('Driest (mm)',x=>x.rmin.toFixed(0));add('Driest place',x=>placeOf(x.rmini));add('Driest 10% of land, up to (mm)',x=>x.p10.toFixed(0));
+ add('Land wet at a time (%)',x=>x.wetL.toFixed(1));add('Precipitation falling as snow (%)',x=>x.snowFrac.toFixed(1));add('Land under snow (%)',x=>x.snowL.toFixed(1));add('Deepest snow, water equivalent (mm)',x=>x.smax.toFixed(0));
+ add('Cloud cover (%)',x=>x.cloud.toFixed(1));add('Humidity (%)',x=>x.rh.toFixed(1));add('Sea fog (km²)',x=>x.fog.toFixed(0));
+ add('Mean wind (m/s)',x=>x.wind.toFixed(1));add('Main wind from',x=>x.dir);add('Strongest wind (m/s)',x=>x.wmax.toFixed(1));add('Strongest wind place',x=>placeOf(x.wmaxi));add('Area at gale F8+ (%)',x=>x.gale.toFixed(2));add('Storms',x=>x.storms);
+ add('Lowest pressure (hPa)',x=>x.pmin.toFixed(1));add('Highest pressure (hPa)',x=>x.pmax.toFixed(1));add('Mean sea temperature (°C)',x=>x.sst.toFixed(1));add('Sea temperature min (°C)',x=>x.sstmin.toFixed(1));add('Sea temperature max (°C)',x=>x.sstmax.toFixed(1));add('Lake and sea ice (km²)',x=>x.ice.toFixed(0));add('Highest sea level at a coast, tide + storm surge (m)',x=>x.surge>-1e8?x.surge.toFixed(2):'');add('Highest sea level place',x=>x.surgei>=0?placeOf(x.surgei):'');
+ [0,1,2].forEach(b=>{const n=bandName(b);add(`${n} air temperature (°C)`,x=>x.bands[b].t.toFixed(1));add(`${n} precipitation rate (mm/h)`,x=>x.bands[b].p.toFixed(3));add(`${n} wind (m/s)`,x=>x.bands[b].w.toFixed(1));add(`${n} land under snow (%)`,x=>x.bands[b].s.toFixed(1))});
+add('Wind setting',()=>R.wind||'Auto');if(R.tide){add('Largest tidal range at spring tide (m)',()=>R.tide.rmax.toFixed(2));add('Mean tidal range along the coasts (m)',()=>R.tide.rng.toFixed(2));add('Fastest tidal current at spring tide (m/s)',()=>R.tide.umax.toFixed(2))}
+ return '﻿'+L.map(r=>r.map(v=>{const s=String(v);return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}).join(',')).join('\n')}
+async function saveCSV(){const csv=seasonsCSV();if(!csv)return;const blob=new Blob([csv],{type:'text/csv'}),name=`${(SEAS.res.world||'world').replace(/[^0-9A-Za-z]+/g,'-')}-four-seasons.csv`;
+ if(DLNS){try{await DLNS.save({filename:name,data:blob});$('#seasMsg').textContent='Saved.'}catch(e){const c=e&&e.code;$('#seasMsg').textContent=c==='declined'?'Not saved.':'Saving is not available here.'}return}
+ if(inClaude){$('#seasMsg').textContent='Saving is not available here.';return}
+ const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000)}
+
+$('#wFile').onchange=()=>{const f=$('#wFile').files[0];if(f){WORLD.file=null;WORLD.H=null;buildFromFile()}};
+$('#wSea').oninput=()=>{$('#wSeaV').textContent=$('#wSea').value+'%'};
+$('#wGo').onclick=()=>buildFromFile();
+$('#wBack').onclick=backToBlightmarch;
+document.querySelectorAll('.col.left,.col.right').forEach(el=>{const chk=()=>{el.classList.toggle('more',el.scrollHeight-el.scrollTop-el.clientHeight>24);el.classList.toggle('scrolled',el.scrollTop>6)};
+ el.addEventListener('scroll',chk,{passive:true});new ResizeObserver(chk).observe(el);new MutationObserver(()=>requestAnimationFrame(chk)).observe(el,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','open']});setTimeout(chk,600)});
+$('#hWorld').onclick=()=>{const a=$('#worldAcc'),cl=$('.col.left');a.open=true;
+ requestAnimationFrame(()=>{if(cl.scrollHeight>cl.clientHeight+2)cl.scrollTo({top:a.getBoundingClientRect().top-cl.getBoundingClientRect().top+cl.scrollTop-8,behavior:RM?'auto':'smooth'}); // desktop: only the column moves
+  else a.scrollIntoView({behavior:RM?'auto':'smooth',block:'start'})})};
+// the desktop layout has no page scroll: if something moves the page, put it back
+addEventListener('scroll',()=>{if(scrollY&&matchMedia('(min-width:1101px)').matches)scrollTo(0,0)},{passive:true});
+// world width and latitude: the slider and the box stay in step; the text shows the result before the build
+// Latitude has two modes. Centre: the map covers the latitude that fits its size in km. North to south: the user gives the latitude of the north edge and of the south edge.
+let LATMODE='c';
+function latMode(m){LATMODE=m;setPressed('#wLatMode','m',m);$('#wLatNS').hidden=m!=='ns';$('#wLatC').style.display=m==='ns'?'none':''}
+function geoIn(){const km=Math.max(200,Math.min(5000,+$('#wKm').value||1560)),la=Math.max(-70,Math.min(70,+$('#wLatN').value||0));if(LATMODE!=='ns')return {km,la};
+ const vn=$('#wN').value,vs=$('#wS').value,n=+vn,so=+vs;
+ if(vn===''||vs===''||!isFinite(n)||!isFinite(so))return {km,la,bad:'Type a latitude for the north edge and for the south edge.'};
+ if(n>85||so<-85)return {km,la,bad:'The latitudes must be between -85 and 85.'};
+ if(n-so<1)return {km,la,bad:'The north edge must be 1° or more north of the south edge.'};
+ return {km,la:(n+so)/2,ext:{n,s:so}}}
+function geoPreview(){const G=geoIn(),{km,la}=G,r=(WORLD.H&&WORLD.H.rect)||RECT,rw=r[2]-r[0],rh=r[3]-r[1],hk=km*rh/rw,sp=hk/111.32,a=la+sp/2,b=la-sp/2,size=`${Math.round(km).toLocaleString('en')} × ${Math.round(hk).toLocaleString('en')} km`;
+ if(G.bad){$('#wGeo').textContent=G.bad;return}
+ if(G.ext){const k=(G.ext.n-G.ext.s)/sp;$('#wGeo').textContent=`${size} · ${latRange(G.ext.s,G.ext.n)}`+(Math.abs(k-1)>0.05?` · ${k>=10?Math.round(k):k.toFixed(1)}× the latitude that fits this size`:'');return}
+ $('#wGeo').textContent=`${size} · ${latRange(Math.max(-85,b),Math.min(85,a))}`}
+document.querySelectorAll('#wLatMode button').forEach(b=>b.onclick=()=>{if(b.dataset.m==='ns'&&LATMODE!=='ns'){const [a,c]=imgLat();$('#wN').value=String(Math.round(a*2)/2);$('#wS').value=String(Math.round(c*2)/2)}latMode(b.dataset.m);geoPreview()});
+$('#wN').oninput=$('#wS').oninput=geoPreview;
+$('#wLat').oninput=()=>{$('#wLatN').value=$('#wLat').value;geoPreview()};
+$('#wLatN').oninput=()=>{const v=+$('#wLatN').value;if(isFinite(v))$('#wLat').value=String(Math.max(-70,Math.min(70,v)));geoPreview()};
+$('#wKm').oninput=geoPreview;geoPreview();
+$('#seasGo').onclick=()=>runSeasons();$('#seasCsv').onclick=saveCSV;renderSeasons();
+gridImg.decode().then(()=>mapImg.decode()).then(()=>{try{// the page background: the map, blurred once and darkened (a static image, so it costs nothing per frame)
+ const t=document.createElement('canvas');t.width=t.height=24;const tx=t.getContext('2d');tx.imageSmoothingQuality='high';tx.drawImage(mapImg,0,0,24,24);
+ const b=$('#bgc').getContext('2d');b.imageSmoothingEnabled=true;b.imageSmoothingQuality='high';b.filter='blur(10px)';b.drawImage(t,-16,-16,288,288);b.filter='none';b.fillStyle='rgba(8,10,8,.45)';b.fillRect(0,0,256,256)}catch(_){}
+ const c2=document.createElement('canvas');c2.width=c2.height=N;const x=c2.getContext('2d');x.drawImage(gridImg,0,0);
+ initStatic(x.getImageData(0,0,N,N).data);start();[3,0,1,2].forEach(drawSeasonMap);ready=true;$('#load').remove();
+}).catch(e=>{console.error(e);$('#load').textContent='Map data failed to load.'});
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
